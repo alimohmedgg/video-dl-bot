@@ -256,10 +256,15 @@ def upgrade_loop():
 
 def main():
     global BOT_USERNAME
-    if not config.BOT_TOKEN:
-        raise SystemExit("BOT_TOKEN is required")
     os.makedirs(config.WORKDIR, exist_ok=True)
     store = store_mod.Store()
+    if not config.BOT_TOKEN or config.BOT_TOKEN == "PENDING":
+        stored = (store.state.get("bot_token") or "").strip()
+        if stored:
+            tg.set_token(stored)
+            log.info("bot token loaded from the state store")
+    if not config.BOT_TOKEN or config.BOT_TOKEN == "PENDING":
+        raise SystemExit("BOT_TOKEN is required")
     threading.Thread(target=store.flush_loop, daemon=True).start()
     threading.Thread(target=upgrade_loop, daemon=True).start()
     threading.Thread(target=web.serve, args=(store, _health), daemon=True).start()

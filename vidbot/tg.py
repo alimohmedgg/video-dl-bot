@@ -10,6 +10,13 @@ log = logging.getLogger("tg")
 API = f"https://api.telegram.org/bot{config.BOT_TOKEN}"
 
 
+def set_token(token):
+    """Late-bind the token when it comes from the state store instead of the environment."""
+    global API
+    config.BOT_TOKEN = token
+    API = f"https://api.telegram.org/bot{token}"
+
+
 def call(method, timeout=60, **params):
     try:
         r = requests.post(f"{API}/{method}", json=params, timeout=timeout)
