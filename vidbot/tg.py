@@ -1,5 +1,6 @@
 import logging
 import os
+import time
 
 import requests
 
@@ -17,17 +18,29 @@ def set_token(token):
     API = f"https://api.telegram.org/bot{token}"
 
 
-def call(method, timeout=60, **params):
-    try:
-        r = requests.post(f"{API}/{method}", json=params, timeout=timeout)
-        data = r.json()
-    except Exception as exc:
-        log.warning("tg %s transport error: %s", method, exc)
-        return None
-    if not data.get("ok"):
-        log.warning("tg %s error: %s", method, data.get("description"))
-        return None
-    return data.get("result")
+def call(method, timeout=60, attempts=3, **params):
+    """Retry transport failures: a cold-started instance drops connections mid-request."""
+    last = None
+    for i in range(attempts):
+        try:
+            r = requests.post(f"{API}/{method}", json=params, timeout=timeout)
+            data = r.json()
+        except Exception as exc:
+            last = exc
+            log.warning("tg %s transport error (attempt %s/%s): %s", method, i + 1, attempts, exc)
+            time.sleep(1.5 * (i + 1))
+            continue
+        if not data.get("ok"):
+            code = data.get("error_code")
+            if code == 429:
+                wait = min(int((data.get("parameters") or {}).get("retry_after") or 3), 30)
+                time.sleep(wait)
+                continue
+            log.warning("tg %s error: %s", method, data.get("description"))
+            return None
+        return data.get("result")
+    log.warning("tg %s gave up after %s attempts: %s", method, attempts, last)
+    return None
 
 
 def get_me():
@@ -65,14 +78,21 @@ def get_chat_member(chat_id, user_id):
 
 
 def _post_file(method, field, chat_id, path, filename, mime, data, timeout=900):
-    try:
-        with open(path, "rb") as fh:
-            files = {field: (filename, fh, mime)}
-            r = requests.post(f"{API}/{method}", data=data, files=files, timeout=timeout)
-            payload = r.json()
-    except Exception as exc:
-        log.warning("tg %s upload error: %s", method, exc)
-        return None, str(exc)
+    payload = None
+    exc_text = None
+    for i in range(2):
+        try:
+            with open(path, "rb") as fh:
+                files = {field: (filename, fh, mime)}
+                r = requests.post(f"{API}/{method}", data=data, files=files, timeout=timeout)
+                payload = r.json()
+            break
+        except Exception as exc:
+            exc_text = str(exc)
+            log.warning("tg %s upload error (attempt %s/2): %s", method, i + 1, exc)
+            time.sleep(2)
+    if payload is None:
+        return None, exc_text or "upload failed"
     if not payload.get("ok"):
         return None, payload.get("description") or "unknown error"
     return payload.get("result"), None
