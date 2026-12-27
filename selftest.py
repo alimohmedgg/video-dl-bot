@@ -74,6 +74,28 @@ gate.forget()
 n = len(calls); gate.check(2, [{"chat": "@a"}]); gate.check(2, [{"chat": "@a"}])
 check("refusal is re-checked each time", len(calls) - n == 2, f"{len(calls)-n}")
 
+import main as main_mod
+sent = []
+main_mod.tg.send_message = lambda chat_id, text, **kw: (sent.append((chat_id, text, kw)), {"ok": True})[1]
+
+def start(uid):
+    sent.clear()
+    main_mod.handle_message({"chat": {"id": 900 + uid}, "from": {"id": uid},
+                             "text": "/start", "message_id": 5}, s2)
+    return list(sent)
+
+r = start(2)
+check("/start from a non-member sends the gate message only",
+      len(r) == 1 and "اشترك" in r[0][1] and r[0][2].get("keyboard"), str(r)[:200])
+r = start(1)
+check("/start from a member sends the welcome",
+      len(r) == 1 and "ابعتلي لينك" in r[0][1] and not r[0][2].get("keyboard"), str(r)[:200])
+r = start(111)
+check("/start from the owner skips the gate", len(r) == 1 and "مش هيتوقف" in r[0][1], str(r)[:200])
+r = start(3)
+check("/start with a broken channel fails open",
+      "ابعتلي لينك" in r[-1][1] and any("مش قادر أتأكد" in t for _, t, _ in r), str(r)[:200])
+
 config.PORT = 8099
 threading.Thread(target=web.serve, args=(s2, lambda: {"poll_age": 1, "jobs": 0}), daemon=True).start()
 time.sleep(1.2)

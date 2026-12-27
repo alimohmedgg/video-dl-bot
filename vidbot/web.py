@@ -212,13 +212,17 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError:
                     return self._send(400, "gate must be a user id", "text/plain; charset=utf-8")
                 from . import gate as _gate
-                allowed, blocked, broken = _gate.check(uid_int, STATE["store"].channels())
+                store = STATE["store"]
+                is_owner = (store.owner_id() == uid_int)
+                allowed, blocked, channels, broken = _gate.decide(store, uid_int, is_owner)
                 return self._send(200, json.dumps({
                     "uid": uid_int,
-                    "channels": STATE["store"].channels(),
+                    "owner": is_owner,
+                    "channels": channels,
                     "allowed": allowed,
                     "blocked_by": (blocked or {}).get("chat"),
                     "broken": [b[0] for b in broken],
+                    "on_start": "welcome" if allowed else "gate message + join button",
                 }, ensure_ascii=False), "application/json")
             member_chat = (qs.get("member") or [""])[0]
             if member_chat:

@@ -167,6 +167,34 @@ def _run_job(chat_id, message_id, url, user, store):
             BUSY.discard(key)
 
 
+def _alert_owner(store, chat_name, reason):
+    owner = store.owner_id()
+    if owner:
+        tg.send_message(
+            owner,
+            f"تنبيه: مش قادر أتأكد من الاشتراك في {chat_name}.\n"
+            f"رسالة تليجرام: {reason}\n"
+            "غالبًا البوت مش أدمن في القناة. لحد ما تتظبط، البوابة بتسمح بالمرور.",
+        )
+
+
+def _send_gate(store, chat_id, user, msg, blocked, channels):
+    """Send the subscribe message and the join button, and nothing else."""
+    store.note_gated()
+    shown = [blocked] if blocked else channels
+    kb = _gate_keyboard(shown)
+    body = (store.gate_text() or "").strip() or config.DEFAULT_GATE
+    links = [u for u in (_channel_url(c) for c in shown) if u]
+    if links:
+        body += "\n\n" + "\n".join(links)
+    sent = tg.send_message(chat_id, body, keyboard=kb, reply_to=msg.get("message_id"))
+    if sent is None:
+        log.warning("gate message to %s failed, retrying without buttons", chat_id)
+        tg.send_message(chat_id, body, reply_to=msg.get("message_id"))
+    log.info("gate reply uid=%s blocked=%s", user.get("id"),
+             [c.get("chat") for c in shown])
+
+
 def handle_message(msg, store):
     chat = msg.get("chat") or {}
     chat_id = chat.get("id")
@@ -179,6 +207,15 @@ def handle_message(msg, store):
     log.info("msg uid=%s owner=%s urls=%s text=%r", user.get("id"), is_owner,
              bool(find_urls(text)), text[:70])
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+
+    # Membership is checked on every message, /start included: someone who is
+    # not in the channel is asked to subscribe before anything else happens.
+    allowed, blocked, channels, broken = gate.decide(
+        store, user.get("id"), is_owner,
+        alert=lambda name, reason: _alert_owner(store, name, reason))
+    if not allowed:
+        _send_gate(store, chat_id, user, msg, blocked, channels)
+        return
 
     if cmd == "/start":
         extra = "\n\nانت المالك، فمش هيتوقف عليك اشتراك." if is_owner else ""
@@ -199,37 +236,6 @@ def handle_message(msg, store):
         tg.send_message(chat_id, "ابعت لينك فيديو وأنا هنزّله. /help للتفاصيل.",
                         reply_to=msg.get("message_id"))
         return
-
-    if not is_owner:
-        channels = store.channels()
-        if channels:
-            allowed, blocked, broken = gate.check(user.get("id"), channels)
-            for chat_name, reason in broken:
-                store.mark_broken(chat_name, reason)
-                if store.should_alert("broken:" + str(chat_name), 3600):
-                    owner = store.owner_id()
-                    if owner:
-                        tg.send_message(
-                            owner,
-                            f"تنبيه: مش قادر أتأكد من الاشتراك في {chat_name}.\n"
-                            f"رسالة تليجرام: {reason}\n"
-                            "غالبًا البوت مش أدمن في القناة. لحد ما تتظبط، البوابة بتسمح بالمرور.",
-                        )
-            log.info("gate uid=%s allowed=%s blocked=%s broken=%s",
-                     user.get("id"), allowed, (blocked or {}).get("chat"), broken)
-            if not allowed:
-                store.note_gated()
-                shown = [blocked] if blocked else channels
-                kb = _gate_keyboard(shown)
-                body = (store.gate_text() or "").strip() or config.DEFAULT_GATE
-                links = [u for u in (_channel_url(c) for c in shown) if u]
-                if links:
-                    body += "\n\n" + "\n".join(links)
-                sent = tg.send_message(chat_id, body, keyboard=kb, reply_to=msg.get("message_id"))
-                if sent is None:
-                    log.warning("gate message to %s failed, retrying without buttons", chat_id)
-                    tg.send_message(chat_id, body, reply_to=msg.get("message_id"))
-                return
 
     POOL.submit(_run_job, chat_id, msg.get("message_id"), urls[0], user, store)
 
