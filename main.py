@@ -14,7 +14,18 @@ logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("main")
 
-URL_RE = re.compile(r"https?://[^\s<>\"']+")
+URL_RE = re.compile(r"(?:https?://|www\.)[^\s<>\"']+", re.I)
+BARE_RE = re.compile(r"\b((?:[a-z0-9-]+\.)+(?:com|net|org|be|me|tv|co|io|ly|gl|app|link|video|sh|to|fm|cc)"
+                     r"(?:/[^\s<>\"']*)?)", re.I)
+
+
+def find_urls(text):
+    found = [u if u.lower().startswith(("http://", "https://")) else "https://" + u
+             for u in URL_RE.findall(text or "")]
+    if found:
+        return found
+    m = BARE_RE.search(text or "")
+    return ["https://" + m.group(1)] if m else []
 BOT_USERNAME = ""
 LAST_POLL = {"ts": time.time()}
 BUSY = set()
@@ -35,13 +46,25 @@ def _fmt_dur(seconds):
     return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
 
 
+def _channel_url(ch):
+    url = (ch.get("url") or "").strip()
+    if url.startswith("https://") or url.startswith("http://"):
+        return url
+    chat = str(ch.get("chat") or "").strip()
+    if chat.startswith("@"):
+        return "https://t.me/" + chat.lstrip("@")
+    return ""
+
+
 def _gate_keyboard(channels):
-    row = []
+    rows = []
     for ch in channels:
-        url = ch.get("url") or ("https://t.me/" + str(ch.get("chat", "")).lstrip("@"))
+        url = _channel_url(ch)
+        if not url:
+            continue
         label = ch.get("title") or str(ch.get("chat", "")).lstrip("@")
-        row.append({"text": "اشترك: " + label, "url": url})
-    return [row[i:i + 1] for i in range(len(row))] if row else None
+        rows.append([{"text": "اشترك: " + label, "url": url}])
+    return rows or None
 
 
 def _run_job(chat_id, message_id, url, user, store):
@@ -153,6 +176,8 @@ def handle_message(msg, store):
         return
     store.note_user(user)
     is_owner = store.claim_owner(user.get("id"))
+    log.info("msg uid=%s owner=%s urls=%s text=%r", user.get("id"), is_owner,
+             bool(find_urls(text)), text[:70])
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
 
     if cmd == "/start":
@@ -169,7 +194,7 @@ def handle_message(msg, store):
         tg.send_message(chat_id, "غير متاح.", reply_to=msg.get("message_id"))
         return
 
-    urls = URL_RE.findall(text)
+    urls = find_urls(text)
     if not urls:
         tg.send_message(chat_id, "ابعت لينك فيديو وأنا هنزّله. /help للتفاصيل.",
                         reply_to=msg.get("message_id"))
@@ -190,10 +215,20 @@ def handle_message(msg, store):
                             f"رسالة تليجرام: {reason}\n"
                             "غالبًا البوت مش أدمن في القناة. لحد ما تتظبط، البوابة بتسمح بالمرور.",
                         )
+            log.info("gate uid=%s allowed=%s blocked=%s broken=%s",
+                     user.get("id"), allowed, (blocked or {}).get("chat"), broken)
             if not allowed:
                 store.note_gated()
-                kb = _gate_keyboard([blocked] if blocked else channels)
-                tg.send_message(chat_id, store.gate_text(), keyboard=kb, reply_to=msg.get("message_id"))
+                shown = [blocked] if blocked else channels
+                kb = _gate_keyboard(shown)
+                body = (store.gate_text() or "").strip() or config.DEFAULT_GATE
+                links = [u for u in (_channel_url(c) for c in shown) if u]
+                if links:
+                    body += "\n\n" + "\n".join(links)
+                sent = tg.send_message(chat_id, body, keyboard=kb, reply_to=msg.get("message_id"))
+                if sent is None:
+                    log.warning("gate message to %s failed, retrying without buttons", chat_id)
+                    tg.send_message(chat_id, body, reply_to=msg.get("message_id"))
                 return
 
     POOL.submit(_run_job, chat_id, msg.get("message_id"), urls[0], user, store)

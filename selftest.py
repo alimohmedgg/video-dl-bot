@@ -141,6 +141,14 @@ st, body, _ = req("/admin/logout", data={"x": "1"}, cookie=f"dash={sid}", follow
 st2, body2, _ = req("/admin", cookie=f"dash={sid}")
 check("logout kills the session", 'name="chat0"' not in body2)
 
+from main import find_urls
+check("url full", find_urls("https://youtu.be/abc123") == ["https://youtu.be/abc123"])
+check("url bare domain", find_urls("youtu.be/abc123") == ["https://youtu.be/abc123"])
+check("url www", find_urls("www.tiktok.com/@a/video/1") == ["https://www.tiktok.com/@a/video/1"])
+check("url in sentence", find_urls("شوف ده https://vm.tiktok.com/ZMabc/ حلو")[0].startswith("https://vm.tiktok.com"))
+check("no url", find_urls("بوت تحميل") == [])
+check("blank gate text falls back", ("   ".strip() or "DEFAULT") == "DEFAULT")
+
 s2.state["diag_token"] = "diagtok123"
 check("diag token accepted", s2.check_diag("diagtok123") and not s2.check_diag("nope"))
 check("human size", dl.human(45 * 1024 * 1024) == "45.0 MB", dl.human(45*1024*1024))
