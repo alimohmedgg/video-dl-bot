@@ -68,7 +68,10 @@ allowed, blocked, broken = gate.check(4, [{"chat": "@a"}])
 check("restricted+is_member passes", allowed)
 gate.forget()
 n = len(calls); gate.check(1, [{"chat": "@a"}]); gate.check(1, [{"chat": "@a"}])
-check("membership cached", len(calls) - n == 1, f"{len(calls)-n}")
+check("positive answer cached", len(calls) - n == 1, f"{len(calls)-n}")
+gate.forget()
+n = len(calls); gate.check(2, [{"chat": "@a"}]); gate.check(2, [{"chat": "@a"}])
+check("refusal is re-checked each time", len(calls) - n == 2, f"{len(calls)-n}")
 
 config.PORT = 8099
 threading.Thread(target=web.serve, args=(s2, lambda: {"poll_age": 1, "jobs": 0}), daemon=True).start()

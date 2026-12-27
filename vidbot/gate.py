@@ -14,14 +14,19 @@ def _one(chat, user_id):
     key = (chat, user_id)
     now = time.time()
     hit = _cache.get(key)
+    # Only a positive answer is cached: a user who subscribes after being
+    # refused must be let in on the next attempt, not ten minutes later.
     if hit and now - hit[0] < CACHE_TTL:
-        return hit[1], None
+        return True, None
     res = tg.get_chat_member(chat, user_id)
     if res is None:
         return None, (tg.LAST_ERROR or "check_failed")
     status = res.get("status")
     ok = status in PASS or (status == "restricted" and res.get("is_member"))
-    _cache[key] = (now, ok)
+    if ok:
+        _cache[key] = (now, True)
+    else:
+        _cache.pop(key, None)
     return ok, None
 
 
