@@ -225,6 +225,7 @@ def handle_message(msg, store):
     log.info("msg uid=%s owner=%s urls=%s text=%r", user.get("id"), is_owner,
              bool(find_urls(text)), text[:70])
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+    urls = find_urls(text)
 
     uname = user.get("username") or user.get("first_name") or ""
     uid = user.get("id")
@@ -264,7 +265,6 @@ def handle_message(msg, store):
         tg.send_message(chat_id, "غير متاح.", reply_to=msg.get("message_id"))
         return
 
-    urls = find_urls(text)
     if not urls:
         tg.send_message(chat_id, "ابعت لينك فيديو وأنا هنزّله. /help للتفاصيل.",
                         reply_to=msg.get("message_id"))

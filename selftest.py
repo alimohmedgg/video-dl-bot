@@ -96,6 +96,18 @@ r = start(3)
 check("/start with a broken channel fails open",
       "ابعتلي لينك" in r[-1][1] and any("مش قادر أتأكد" in t for _, t, _ in r), str(r)[:200])
 
+submitted = []
+main_mod.POOL.submit = lambda fn, *a, **k: (submitted.append(a), None)[1]
+sent.clear()
+main_mod.handle_message({"chat": {"id": 901}, "from": {"id": 1}, "text": "هه", "message_id": 6}, s2)
+check("plain text gets a reply, no crash",
+      len(sent) == 1 and "ابعت لينك" in sent[0][1], str(sent)[:160])
+sent.clear()
+main_mod.handle_message({"chat": {"id": 901}, "from": {"id": 1},
+                         "text": "شوف https://example.test/v/9", "message_id": 7}, s2)
+check("a link reaches the downloader",
+      len(submitted) == 1 and submitted[0][2] == "https://example.test/v/9", str(submitted)[:160])
+
 config.PORT = 8099
 threading.Thread(target=web.serve, args=(s2, lambda: {"poll_age": 1, "jobs": 0}), daemon=True).start()
 time.sleep(1.2)
