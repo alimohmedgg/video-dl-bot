@@ -161,6 +161,13 @@ class Handler(BaseHTTPRequestHandler):
                     out["height"] = h
                 except Exception as exc:
                     out["choose_error"] = str(exc)[:120]
+                try:
+                    from . import tg as _tg
+                    me = _tg.get_me()
+                    out["getme"] = bool(me)
+                    out["bot"] = (me or {}).get("username")
+                except Exception:
+                    out["getme"] = False
                 return self._send(200, json.dumps(out), "application/json")
             except Exception as exc:
                 return self._send(200, json.dumps({"ok": False, "error": str(exc)[:300]}),
