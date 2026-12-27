@@ -229,12 +229,36 @@ class Store:
     def _auth(self):
         return self.state.setdefault("auth", {})
 
+    def refresh_auth(self):
+        """Pull the auth block from the store so an out-of-band setup token is not lost."""
+        if not (config.GH_TOKEN and config.GH_GIST_ID):
+            return
+        try:
+            r = requests.get(
+                f"{GIST_API}/{config.GH_GIST_ID}",
+                headers={"Authorization": f"Bearer {config.GH_TOKEN}",
+                         "Accept": "application/vnd.github+json"},
+                timeout=20,
+            )
+            r.raise_for_status()
+            files = r.json().get("files") or {}
+            content = json.loads((files.get("state.json") or {}).get("content") or "{}")
+            remote = content.get("auth") or {}
+            with self._lock:
+                cur = self.state.setdefault("auth", {})
+                for k, v in remote.items():
+                    if v:
+                        cur[k] = v
+        except Exception as exc:
+            log.warning("auth refresh failed: %s", exc)
+
     def has_credentials(self):
         with self._lock:
             a = self._auth()
             return bool(a.get("user") and a.get("hash") and a.get("salt"))
 
     def set_credentials(self, user, password):
+        self.refresh_auth()
         import hashlib
         import secrets
         salt = secrets.token_hex(16)
@@ -279,6 +303,7 @@ class Store:
     def check_setup_token(self, tok):
         if not tok:
             return False
+        self.refresh_auth()
         with self._lock:
             a = self._auth()
             return bool(a.get("setup_token") and tok == a["setup_token"]
