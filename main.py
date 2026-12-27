@@ -215,6 +215,11 @@ def poll_loop(store):
                 log.warning("getUpdates: %s", data.get("description"))
                 if data.get("error_code") == 409:
                     tg.delete_webhook()
+                if data.get("error_code") == 401:
+                    fresh = store.reload_token()
+                    if fresh and fresh != config.BOT_TOKEN:
+                        tg.set_token(fresh)
+                        log.info("picked up a new bot token from the store")
                 time.sleep(5)
                 continue
             for upd in data.get("result") or []:

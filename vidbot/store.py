@@ -68,6 +68,30 @@ class Store:
         except Exception:
             pass
 
+    def reload_token(self):
+        """Re-read just the bot token from the store, so a token fix needs no redeploy."""
+        if not (config.GH_TOKEN and config.GH_GIST_ID):
+            return None
+        try:
+            r = requests.get(
+                f"{GIST_API}/{config.GH_GIST_ID}",
+                headers={"Authorization": f"Bearer {config.GH_TOKEN}",
+                         "Accept": "application/vnd.github+json"},
+                timeout=20,
+            )
+            r.raise_for_status()
+            files = r.json().get("files") or {}
+            blob = files.get("state.json") or {}
+            content = json.loads(blob.get("content") or "{}")
+            tok = (content.get("bot_token") or "").strip()
+            if tok:
+                with self._lock:
+                    self.state["bot_token"] = tok
+                return tok
+        except Exception as exc:
+            log.warning("token reload failed: %s", exc)
+        return None
+
     def _flush(self):
         with self._lock:
             if not self._dirty:
