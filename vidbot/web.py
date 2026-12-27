@@ -144,6 +144,33 @@ class Handler(BaseHTTPRequestHandler):
             payload = {"ok": True, "ts": int(time.time())}
             payload.update(STATE["health"]() or {})
             return self._send(200, json.dumps(payload), "application/json")
+        if path == "/diag":
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            tok = (qs.get("t") or [""])[0]
+            ok = bool(tok) and (STATE["store"].check_dash_token(tok)
+                               or (config.DIAG_TOKEN and tok == config.DIAG_TOKEN))
+            if not ok:
+                return self._send(403, "no", "text/plain; charset=utf-8")
+            url = (qs.get("url") or [""])[0]
+            if not url:
+                return self._send(400, "url required", "text/plain; charset=utf-8")
+            try:
+                from . import dl as _dl
+                info = _dl.probe(url)
+                out = {"ok": True, "extractor": info.get("extractor_key"),
+                       "title": (info.get("title") or "")[:90],
+                       "duration": info.get("duration"),
+                       "formats": len(info.get("formats") or [])}
+                try:
+                    sel, est, h = _dl.choose(info, int(config.MAX_UPLOAD_BYTES * 0.95))
+                    out["selector"] = sel
+                    out["height"] = h
+                except Exception as exc:
+                    out["choose_error"] = str(exc)[:120]
+                return self._send(200, json.dumps(out), "application/json")
+            except Exception as exc:
+                return self._send(200, json.dumps({"ok": False, "error": str(exc)[:300]}),
+                                  "application/json")
         if path in ("/", "/admin"):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             tok = (qs.get("t") or [None])[0]

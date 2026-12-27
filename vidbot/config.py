@@ -21,6 +21,7 @@ COOKIES_FILE = (os.environ.get("COOKIES_FILE") or "").strip()
 YT_CLIENTS = (os.environ.get("YT_CLIENTS") or "").strip()
 MAX_UPLOAD_BYTES = MAX_UPLOAD_MB * 1024 * 1024
 OWNER_ID = _int("OWNER_ID", 0)
+DIAG_TOKEN = (os.environ.get("DIAG_TOKEN") or "").strip()
 
 DEFAULT_GATE = (
     "عذرًا، البوت بيبعت الفيديو للمشتركين بس.\n"
