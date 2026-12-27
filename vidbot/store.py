@@ -21,9 +21,9 @@ def _default_state():
         "users": {},
         "totals": {"videos": 0, "gated": 0, "failed": 0},
         "broken": {},
-        "dash_tokens": {},
         "dash_session": {},
         "diag_token": "",
+        "auth": {},
     }
 
 
@@ -224,33 +224,71 @@ class Store:
         self.save()
 
     # ---------- dashboard access ----------
-    # One-time login token -> one live session. A new login kills the old session.
+    # Username + password (salted PBKDF2 hash), one live session at a time.
 
-    def new_login_token(self, ttl_seconds=600):
+    def _auth(self):
+        return self.state.setdefault("auth", {})
+
+    def has_credentials(self):
+        with self._lock:
+            a = self._auth()
+            return bool(a.get("user") and a.get("hash") and a.get("salt"))
+
+    def set_credentials(self, user, password):
+        import hashlib
+        import secrets
+        salt = secrets.token_hex(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"),
+                                     salt.encode("utf-8"), 200_000).hex()
+        with self._lock:
+            a = self._auth()
+            a["user"] = user
+            a["salt"] = salt
+            a["hash"] = digest
+            a["setup_used"] = True
+            a.pop("setup_token", None)
+            self.state["dash_session"] = {}
+            self._dirty = True
+        self.save(force=True)
+
+    def verify_credentials(self, user, password):
+        import hashlib
+        with self._lock:
+            a = dict(self._auth())
+        if not (a.get("user") and a.get("hash") and a.get("salt")):
+            return False
+        if (user or "").strip() != a["user"]:
+            return False
+        digest = hashlib.pbkdf2_hmac("sha256", (password or "").encode("utf-8"),
+                                     a["salt"].encode("utf-8"), 200_000).hex()
+        return hmac_compare(digest, a["hash"])
+
+    def setup_token(self):
+        """One-time token that lets the operator set the dashboard password."""
         import secrets
         tok = secrets.token_urlsafe(24)
         with self._lock:
-            toks = self.state.setdefault("dash_tokens", {})
-            now = time.time()
-            for k in [k for k, v in toks.items() if v < now]:
-                toks.pop(k, None)
-            toks[tok] = now + ttl_seconds
+            a = self._auth()
+            if a.get("setup_used"):
+                return None
+            a["setup_token"] = tok
             self._dirty = True
         self.save(force=True)
         return tok
 
-    def consume_login_token(self, tok):
+    def check_setup_token(self, tok):
         if not tok:
-            return None
-        import secrets
+            return False
         with self._lock:
-            toks = self.state.setdefault("dash_tokens", {})
-            exp = toks.pop(tok, None)
-            if not exp or exp < time.time():
-                self._dirty = True
-                return None
-            sid = secrets.token_urlsafe(24)
-            self.state["dash_session"] = {"id": sid, "exp": time.time() + 7 * 86400}
+            a = self._auth()
+            return bool(a.get("setup_token") and tok == a["setup_token"]
+                        and not a.get("setup_used"))
+
+    def new_session(self, days=30):
+        import secrets
+        sid = secrets.token_urlsafe(24)
+        with self._lock:
+            self.state["dash_session"] = {"id": sid, "exp": time.time() + days * 86400}
             self._dirty = True
         self.save(force=True)
         return sid
@@ -274,6 +312,11 @@ class Store:
         with self._lock:
             stored = self.state.get("diag_token") or ""
         return bool(stored and tok == stored) or bool(config.DIAG_TOKEN and tok == config.DIAG_TOKEN)
+
+
+def hmac_compare(a, b):
+    import hmac
+    return hmac.compare_digest(a or "", b or "")
 
 
 def _now():

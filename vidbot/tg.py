@@ -42,7 +42,6 @@ def set_commands():
     return call("setMyCommands", commands=[
         {"command": "start", "description": "ابدأ"},
         {"command": "help", "description": "طريقة الاستخدام"},
-        {"command": "dashboard", "description": "لينك لوحة التحكم"},
     ])
 
 

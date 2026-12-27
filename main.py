@@ -156,7 +156,7 @@ def handle_message(msg, store):
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
 
     if cmd == "/start":
-        extra = "\n\nانت المالك، فمش هيتوقف عليك اشتراك. /dashboard للوحة التحكم." if is_owner else ""
+        extra = "\n\nانت المالك، فمش هيتوقف عليك اشتراك." if is_owner else ""
         tg.send_message(chat_id, config.WELCOME + extra, reply_to=msg.get("message_id"))
         return
     if cmd == "/help":
@@ -166,17 +166,7 @@ def handle_message(msg, store):
         tg.send_message(chat_id, f"ID: {user.get('id')}", reply_to=msg.get("message_id"))
         return
     if cmd == "/dashboard":
-        if not is_owner:
-            tg.send_message(chat_id, "اللوحة للمالك بس.", reply_to=msg.get("message_id"))
-            return
-        if not config.PUBLIC_URL:
-            tg.send_message(chat_id, "اللينك العام مش متظبط (PUBLIC_URL).", reply_to=msg.get("message_id"))
-            return
-        tok = store.new_login_token()
-        tg.send_message(chat_id, f"{config.PUBLIC_URL}/admin?t={tok}\n\n"
-                                 "اللينك ده لمرة واحدة وبيخلص في 10 دقايق، "
-                                 "والدخول بعده بيفضل شغال على نفس المتصفح أسبوع.",
-                        reply_to=msg.get("message_id"))
+        tg.send_message(chat_id, "غير متاح.", reply_to=msg.get("message_id"))
         return
 
     urls = URL_RE.findall(text)

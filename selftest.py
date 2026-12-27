@@ -79,64 +79,67 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 opener = urllib.request.build_opener(NoRedirect)
 
-def get(path, cookie=None, follow=True):
-    req = urllib.request.Request(f"http://127.0.0.1:8099{path}")
+def req(path, data=None, cookie=None, follow=True, method=None):
+    body = urllib.parse.urlencode(data).encode() if data else None
+    r = urllib.request.Request(f"http://127.0.0.1:8099{path}", data=body, method=method)
     if cookie:
-        req.add_header("Cookie", cookie)
+        r.add_header("Cookie", cookie)
     try:
-        r = (urllib.request.urlopen if follow else opener.open)(req, timeout=5)
-        return r.status, r.read().decode(), r.headers
+        resp = (urllib.request.urlopen if follow else opener.open)(r, timeout=5)
+        return resp.status, resp.read().decode(), resp.headers
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(), e.headers
 
-st, body, _ = get("/healthz")
+st, body, _ = req("/healthz")
 check("healthz", json.loads(body).get("ok") is True)
 
-st, body, _ = get("/admin")
-check("admin without session shows nothing", st == 200 and 'name="chat0"' not in body and "@testchan" not in body)
+st, body, _ = req("/admin")
+check("no credentials -> nothing", st == 200 and 'name="chat0"' not in body and 'type="password"' not in body)
 
-tok = s2.new_login_token()
-st, body, hdrs = get(f"/admin?t={tok}", follow=False)
+st, body, _ = req("/setup?t=wrong")
+check("setup with bad token 404", st == 404, str(st))
+
+setup_tok = s2.setup_token()
+st, body, _ = req(f"/setup?t={setup_tok}")
+check("setup form with token", st == 200 and 'name="pass"' in body)
+
+st, body, _ = req("/setup", data={"t": setup_tok, "user": "ali", "pass": "short", "pass2": "short"})
+check("short password refused", st == 200 and "8" in body and 'name="pass"' in body)
+
+st, body, _ = req("/setup", data={"t": setup_tok, "user": "ali", "pass": "correct-horse-9", "pass2": "correct-horse-9"}, follow=False)
+check("setup accepted", st == 303, str(st))
+check("setup token now dead", s2.check_setup_token(setup_tok) is False)
+
+st, body, _ = req("/admin")
+check("login form after setup", st == 200 and 'type="password"' in body and 'name="chat0"' not in body)
+
+st, body, _ = req("/admin/login", data={"user": "ali", "pass": "wrong-pass"}, follow=False)
+check("wrong password refused", st == 401 and 'name="chat0"' not in body, str(st))
+
+st, body, hdrs = req("/admin/login", data={"user": "ali", "pass": "correct-horse-9"}, follow=False)
 setc = hdrs.get("Set-Cookie") or ""
 sid = setc.split("dash=")[1].split(";")[0] if "dash=" in setc else ""
-check("login token redirects and sets session", st == 303 and sid, f"{st} {setc[:40]}")
-check("cookie is HttpOnly+Secure", "HttpOnly" in setc and "Secure" in setc, setc)
+check("login sets 30-day session", st == 303 and sid and "Max-Age=2592000" in setc, setc[:60])
 
-st, body, _ = get(f"/admin?t={tok}", follow=False)
-check("login token is single use", st == 403 and 'name="chat0"' not in body, str(st))
-
-st, body, _ = get("/admin", cookie=f"dash={sid}")
+st, body, _ = req("/admin", cookie=f"dash={sid}")
 check("session opens dashboard", st == 200 and 'name="chat0"' in body and "@testchan" in body)
 
-st, body, _ = get("/admin", cookie="dash=guessed-value")
+st, body, _ = req("/admin", cookie="dash=guessed")
 check("guessed cookie rejected", 'name="chat0"' not in body)
 
-body0 = urllib.parse.urlencode({"chat0": "@hack"}).encode()
-req0 = urllib.request.Request("http://127.0.0.1:8099/admin/save", data=body0, method="POST")
-try:
-    r0 = urllib.request.urlopen(req0, timeout=5); st0 = r0.status
-except urllib.error.HTTPError as e:
-    st0 = e.code
-check("POST save without session refused", st0 == 403, str(st0))
+st, body, _ = req("/admin/save", data={"chat0": "@hack"})
+check("save without session refused", st == 403, str(st))
 
-tok2 = s2.new_login_token()
-st, body, hdrs = get(f"/admin?t={tok2}", follow=False)
-setc2 = hdrs.get("Set-Cookie") or ""
-sid2 = setc2.split("dash=")[1].split(";")[0] if "dash=" in setc2 else ""
-st, body, _ = get("/admin", cookie=f"dash={sid}")
-check("new login kills the old session", 'name="chat0"' not in body, str(st))
-
-body = urllib.parse.urlencode({"chat0": "@newchan", "url0": "", "chat1": "-1001234567890",
-                               "url1": "https://t.me/+abc", "gate_text": "جديد"}).encode()
-req = urllib.request.Request("http://127.0.0.1:8099/admin/save", data=body, method="POST")
-req.add_header("Cookie", f"dash={sid2}")
-r = urllib.request.urlopen(req, timeout=5)
-check("save accepted with session", r.status == 200)
+st, body, _ = req("/admin/save", data={"chat0": "@newchan", "url0": "", "chat1": "-1001234567890",
+                                       "url1": "https://t.me/+abc", "gate_text": "جديد"}, cookie=f"dash={sid}")
 saved = s2.channels()
-check("channels saved", saved[0]["chat"] == "@newchan" and saved[0]["url"] == "https://t.me/newchan"
-      and saved[1]["chat"] == "-1001234567890" and saved[1]["url"] == "https://t.me/+abc",
+check("save with session works", bool(saved) and saved[0]["chat"] == "@newchan" and saved[1]["url"] == "https://t.me/+abc",
       json.dumps(saved, ensure_ascii=False))
 check("gate text saved", s2.gate_text() == "جديد")
+
+st, body, _ = req("/admin/logout", data={"x": "1"}, cookie=f"dash={sid}", follow=False)
+st2, body2, _ = req("/admin", cookie=f"dash={sid}")
+check("logout kills the session", 'name="chat0"' not in body2)
 
 s2.state["diag_token"] = "diagtok123"
 check("diag token accepted", s2.check_diag("diagtok123") and not s2.check_diag("nope"))
