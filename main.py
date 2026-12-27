@@ -36,7 +36,8 @@ POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
 def _health():
     with BUSY_LOCK:
         busy = len(BUSY)
-    return {"poll_age": int(time.time() - LAST_POLL["ts"]), "jobs": busy}
+    return {"poll_age": int(time.time() - LAST_POLL["ts"]), "jobs": busy,
+            "mode": "webhook" if config.PUBLIC_URL else "poll"}
 
 
 def _fmt_dur(seconds):
@@ -240,6 +241,31 @@ def handle_message(msg, store):
     POOL.submit(_run_job, chat_id, msg.get("message_id"), urls[0], user, store)
 
 
+def handle_update(update, store):
+    try:
+        msg = update.get("message") or update.get("edited_message") or {}
+        if msg:
+            LAST_POLL["ts"] = time.time()
+            handle_message(msg, store)
+    except Exception:
+        log.exception("handle_update")
+
+
+def webhook_loop(store, public, secret):
+    """Register the webhook and keep it registered. Telegram pushes every update."""
+    url = f"{public}/tg/{secret}"
+    while True:
+        try:
+            res = tg.set_webhook(url, secret)
+            info = tg.get_webhook_info()
+            log.info("webhook set=%s url=%s pending=%s last_error=%s",
+                     bool(res), info.get("url"), info.get("pending_update_count"),
+                     info.get("last_error_message"))
+        except Exception:
+            log.exception("webhook registration")
+        time.sleep(6 * 3600)
+
+
 def poll_loop(store):
     offset = None
     backoff = 3
@@ -312,12 +338,21 @@ def main():
         raise SystemExit("BOT_TOKEN is required")
     threading.Thread(target=store.flush_loop, daemon=True).start()
     threading.Thread(target=upgrade_loop, daemon=True).start()
+    web.STATE["on_update"] = lambda update: handle_update(update, store)
     threading.Thread(target=web.serve, args=(store, _health), daemon=True).start()
-    tg.delete_webhook()
     me = tg.get_me() or {}
     BOT_USERNAME = me.get("username") or ""
     log.info("bot: @%s", BOT_USERNAME)
     tg.set_commands()
+    public = config.PUBLIC_URL
+    if public:
+        secret = store.webhook_secret()
+        threading.Thread(target=webhook_loop, args=(store, public, secret), daemon=True).start()
+        log.info("webhook mode on %s", public)
+        while True:
+            time.sleep(3600)
+    log.info("webhook mode off (no PUBLIC_URL), falling back to polling")
+    tg.delete_webhook()
     poll_loop(store)
 
 

@@ -50,6 +50,17 @@ def get_me():
     return call("getMe")
 
 
+def set_webhook(url, secret=""):
+    params = {"url": url, "allowed_updates": ["message"], "max_connections": 40}
+    if secret:
+        params["secret_token"] = secret
+    return call("setWebhook", **params)
+
+
+def get_webhook_info():
+    return call("getWebhookInfo") or {}
+
+
 def delete_webhook():
     return call("deleteWebhook", drop_pending_updates=False)
 

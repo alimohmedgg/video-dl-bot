@@ -179,5 +179,33 @@ s2.state["diag_token"] = "diagtok123"
 check("diag token accepted", s2.check_diag("diagtok123") and not s2.check_diag("nope"))
 check("human size", dl.human(45 * 1024 * 1024) == "45.0 MB", dl.human(45*1024*1024))
 
+got = []
+web.STATE["on_update"] = lambda u: got.append(u)
+sec = s2.webhook_secret()
+
+def hook(path, body=None, header=None, method="POST"):
+    data = json.dumps(body or {}).encode()
+    r = urllib.request.Request(f"http://127.0.0.1:8099{path}", data=data, method=method)
+    r.add_header("Content-Type", "application/json")
+    if header:
+        r.add_header("X-Telegram-Bot-Api-Secret-Token", header)
+    try:
+        resp = urllib.request.urlopen(r, timeout=5)
+        return resp.status, resp.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+
+st, _ = hook("/tg/wrong-secret", {"update_id": 1}, header=sec)
+check("webhook rejects a wrong path secret", st == 403, str(st))
+st, _ = hook("/tg/" + sec, {"update_id": 1})
+check("webhook rejects a missing secret header", st == 403, str(st))
+st, _ = hook("/tg/" + sec, {"update_id": 1}, header="nope")
+check("webhook rejects a wrong secret header", st == 403, str(st))
+st, _ = hook("/tg/" + sec, {"update_id": 77, "message": {"text": "hi"}}, header=sec)
+time.sleep(0.4)
+check("webhook accepts a signed update", st == 200 and got and got[-1]["update_id"] == 77,
+      f"{st} {got[-1:]}")
+check("webhook secret is stable", s2.webhook_secret() == sec)
+
 print(f"\n{ok} passed, {bad} failed")
 sys.exit(1 if bad else 0)

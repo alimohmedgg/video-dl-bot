@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import secrets
 import threading
 import time
 
@@ -344,6 +345,17 @@ class Store:
             self.state["dash_session"] = {}
             self._dirty = True
         self.save(force=True)
+
+    def webhook_secret(self):
+        """Path secret for the Telegram webhook. Generated once, kept in the state store."""
+        with self._lock:
+            sec = (self.state.get("webhook_secret") or "").strip()
+            if not sec:
+                sec = secrets.token_hex(20)
+                self.state["webhook_secret"] = sec
+                self._dirty = True
+                self.save(force=True)
+            return sec
 
     def check_diag(self, tok):
         if not tok:

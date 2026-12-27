@@ -7,10 +7,12 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import config
+from .store import hmac_compare
 
 log = logging.getLogger("web")
 
-STATE = {"store": None, "health": lambda: {}}
+STATE = {"store": None, "health": lambda: {}, "on_update": lambda update: None}
+LAST_UPDATE = {"ts": 0.0}
 
 FAILS = {}
 FAIL_LOCK = threading.Lock()
@@ -292,6 +294,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
+        if path.startswith("/tg/"):
+            return self._webhook(path)
         store = STATE["store"]
 
         if path == "/setup":
@@ -350,6 +354,31 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(303, "", headers=[("Location", "/admin")])
 
         return self._send(404, "not found", "text/plain; charset=utf-8")
+
+
+    def _webhook(self, path):
+        """Telegram delivers updates here. Answer 200 fast; work happens off-thread."""
+        store = STATE["store"]
+        secret = store.webhook_secret() if store else ""
+        given = path[len("/tg/"):]
+        if not secret or not hmac_compare(given, secret):
+            log.warning("webhook: bad path secret")
+            return self._send(403, "no", "text/plain; charset=utf-8")
+        header = self.headers.get("X-Telegram-Bot-Api-Secret-Token") or ""
+        if not hmac_compare(header, secret):
+            log.warning("webhook: bad secret header")
+            return self._send(403, "no", "text/plain; charset=utf-8")
+        length = min(int(self.headers.get("Content-Length") or 0), 2_000_000)
+        raw = self.rfile.read(length)
+        try:
+            update = json.loads(raw or b"{}")
+        except Exception:
+            log.warning("webhook: bad json (%s bytes)", len(raw))
+            return self._send(200, "ok", "text/plain; charset=utf-8")
+        LAST_UPDATE["ts"] = time.time()
+        log.info("webhook update id=%s", update.get("update_id"))
+        threading.Thread(target=STATE["on_update"], args=(update,), daemon=True).start()
+        return self._send(200, "ok", "text/plain; charset=utf-8")
 
 
 def serve(store, health):
