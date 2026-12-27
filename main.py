@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-from vidbot import config, dl, gate, store as store_mod, tg, web
+from vidbot import config, dl, events, gate, store as store_mod, tg, web
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -80,6 +80,12 @@ def _run_job(chat_id, message_id, url, user, store):
     status_id = (status or {}).get("message_id")
     last = [0.0]
 
+    uname = user.get("username") or user.get("first_name") or ""
+    uid = user.get("id")
+
+    def ev(kind, text):
+        events.add(kind, text, uid, uname)
+
     def edit(text):
         if status_id:
             tg.edit_message(chat_id, status_id, text)
@@ -104,6 +110,7 @@ def _run_job(chat_id, message_id, url, user, store):
         duration = float(info.get("duration") or 0)
         if duration and duration > config.MAX_DURATION_MIN * 60:
             edit(f"الفيديو طوله {_fmt_dur(duration)} وده أكبر من الحد ({config.MAX_DURATION_MIN} دقيقة).")
+            ev("error", f"الفيديو طويل: {_fmt_dur(duration)} (الحد {config.MAX_DURATION_MIN} دقيقة)")
             store.note_failed()
             return
         selector, est, height = dl.choose(info, int(config.MAX_UPLOAD_BYTES * 0.95))
@@ -118,6 +125,7 @@ def _run_job(chat_id, message_id, url, user, store):
             size = os.path.getsize(path)
         if size > config.MAX_UPLOAD_BYTES:
             edit("مقدرتش أوصل لحجم يتبعت على تليجرام (الحد 45 ميجا). جرّب فيديو أقصر.")
+            ev("error", "الحجم أكبر من حد تليجرام 45 ميجا")
             store.note_failed()
             return
 
@@ -136,11 +144,13 @@ def _run_job(chat_id, message_id, url, user, store):
         if result is None:
             log.warning("upload failed: %s", err)
             edit("التحميل تم بس الرفع على تليجرام فشل. جرّب تاني.")
+            ev("error", f"الرفع على تليجرام فشل: {err or 'خطأ غير معروف'}")
             store.note_failed()
             return
         if status_id:
             tg.call("deleteMessage", chat_id=chat_id, message_id=status_id)
         store.note_video(user)
+        ev("video", f"الفيديو اتبعت ({dl.human(size)}{', ' + site if site else ''})")
     except dl.JobError as exc:
         reasons = {
             "live": "الفيديو ده بث مباشر، مش بينفع أحمّله.",
@@ -148,19 +158,26 @@ def _run_job(chat_id, message_id, url, user, store):
             "playlist_empty": "اللينك فيه قايمة تشغيل فاضية.",
             "no_format": "مفيش صيغة مناسبة للفيديو ده.",
         }
-        edit(reasons.get(str(exc), "مقدرتش أحمّل من اللينك ده."))
+        why = reasons.get(str(exc), "مقدرتش أحمّل من اللينك ده.")
+        edit(why)
+        ev("error", why)
         store.note_failed()
     except Exception as exc:
         log.exception("job failed")
         msg = str(exc).lower()
         if "sign in to confirm" in msg or "not a bot" in msg:
-            edit("يوتيوب رافض التحميل من السيرفر دلوقتي (بيطلب تسجيل دخول). جرّب نفس الفيديو من موقع تاني.")
+            why = "يوتيوب رافض التحميل من السيرفر (بيطلب تسجيل دخول)."
+        elif "drm" in msg:
+            why = "الموقع محمي بـ DRM، مش بينفع يتحمّل."
         elif "login" in msg or "cookies" in msg or "private" in msg:
-            edit("الموقع ده طالب تسجيل دخول، فمش هينفع من غير حساب.")
+            why = "الموقع طالب تسجيل دخول."
         elif "unsupported" in msg or "no video" in msg:
-            edit("مفيش فيديو في اللينك ده.")
+            why = "مفيش فيديو في اللينك ده."
         else:
-            edit("حصلت مشكلة وأنا بحمّل. جرّب لينك تاني أو حاول بعد شوية.")
+            first = str(exc).strip().splitlines()[0][:140] if str(exc).strip() else "خطأ غير معروف"
+            why = f"مشكلة أثناء التحميل: {first}"
+        edit(why + " جرّب لينك تاني أو حاول بعد شوية.")
+        ev("error", why)
         store.note_failed()
     finally:
         dl.cleanup(workdir)
@@ -209,11 +226,26 @@ def handle_message(msg, store):
              bool(find_urls(text)), text[:70])
     cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
 
+    uname = user.get("username") or user.get("first_name") or ""
+    uid = user.get("id")
+    if cmd:
+        events.add("message", f"أمر {cmd}", uid, uname)
+    elif urls:
+        events.add("message", f"لينك: {urls[0][:140]}", uid, uname)
+    else:
+        events.add("message", "رسالة من غير لينك: " + (text[:80] or "—"), uid, uname)
+
     # Membership is checked on every message, /start included: someone who is
     # not in the channel is asked to subscribe before anything else happens.
     allowed, blocked, channels, broken = gate.decide(
         store, user.get("id"), is_owner,
         alert=lambda name, reason: _alert_owner(store, name, reason))
+    if is_owner:
+        events.add("gate", "المالك — من غير اشتراك", uid, uname)
+    elif not allowed:
+        events.add("gate", f"مرفوض — لازم يشترك في {(blocked or {}).get('chat') or 'القنوات'}", uid, uname)
+    elif channels:
+        events.add("gate", "مسموح — مشترك", uid, uname)
     if not allowed:
         _send_gate(store, chat_id, user, msg, blocked, channels)
         return
@@ -261,6 +293,7 @@ def webhook_loop(store, public, secret):
             current = info.get("url") or ""
             if current != url:
                 res = tg.set_webhook(url, secret)
+                events.add("system", "تم تسجيل الـ webhook" if res else "فشل تسجيل الـ webhook")
                 info = tg.get_webhook_info()
                 log.info("webhook registered set=%s was=%r now=%s pending=%s last_error=%s",
                          bool(res), current, info.get("url"),
@@ -357,9 +390,11 @@ def main():
     if public:
         secret = store.webhook_secret()
         threading.Thread(target=webhook_loop, args=(store, public, secret), daemon=True).start()
+        events.add("system", "البوت اشتغل — وضع webhook (تليجرام هو اللي بيصحّي الخدمة)")
         log.info("webhook mode on %s", public)
         while True:
             time.sleep(3600)
+    events.add("system", "البوت اشتغل — وضع polling (مفيش PUBLIC_URL)")
     log.info("webhook mode off (no PUBLIC_URL), falling back to polling")
     tg.delete_webhook()
     poll_loop(store)

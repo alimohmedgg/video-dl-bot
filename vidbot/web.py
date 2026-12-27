@@ -6,7 +6,7 @@ import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from . import config
+from . import config, events
 from .store import hmac_compare
 
 log = logging.getLogger("web")
@@ -55,6 +55,17 @@ th{{color:#7d8ea3;font-weight:500}}
 .kpi div{{flex:1 1 120px;background:#171c23;border:1px solid #232c37;border-radius:12px;padding:12px}}
 .kpi b{{display:block;font-size:22px;margin-top:4px}}
 .warn{{background:#2a1d12;border-color:#4a3320;color:#f0c390}}
+.tabs{{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 12px}}
+.tab{{background:#171c23;border:1px solid #232c37;border-radius:999px;padding:5px 12px;font-size:12px;color:#9fb0c6;text-decoration:none}}
+.tab.on{{background:#2f6fed;border-color:#2f6fed;color:#fff}}
+table.log td{{font-size:13px;vertical-align:top}}
+table.log td.t{{white-space:nowrap;color:#9fb0c6;font-variant-numeric:tabular-nums}}
+.kind{{font-size:11px;border-radius:6px;padding:2px 7px;white-space:nowrap}}
+.k-message{{background:#16233a;color:#9cc0ff}}
+.k-gate{{background:#2a2312;color:#f0c390}}
+.k-video{{background:#122a1c;color:#8fe0ab}}
+.k-error{{background:#2a1414;color:#f0a0a0}}
+.k-system{{background:#1c1c26;color:#b9b9d6}}
 code{{background:#0f1216;border:1px solid #2b3542;border-radius:6px;padding:1px 6px;font-size:12px}}
 .err{{color:#f0a0a0;font-size:13px;margin-top:10px}}
 </style></head><body><div class="wrap">{body}</div></body></html>"""
@@ -94,7 +105,31 @@ def _setup_page(tok, msg="", user="ali"):
     return _page("ضبط الدخول", body)
 
 
-def _dash_page(store):
+def _log_card(kind=""):
+    items = events.recent(kind=kind or None, limit=150)
+    kinds = [("", "الكل")] + [(k, events.LABELS[k]) for k in events.KINDS]
+    tabs = " ".join(
+        f'<a class="tab{" on" if k == kind else ""}" href="/admin{("?log=" + k) if k else ""}">{html.escape(label)}</a>'
+        for k, label in kinds)
+    rows = []
+    for e in items:
+        who = ""
+        if e.get("uid"):
+            who = html.escape(str(e.get("username") or "")) + f' <code>{html.escape(str(e.get("uid")))}</code>'
+        rows.append(
+            f'<tr><td class="t">{events.when(e["ts"])}</td>'
+            f'<td><span class="kind k-{e["kind"]}">{html.escape(events.LABELS.get(e["kind"], e["kind"]))}</span></td>'
+            f'<td>{who or "—"}</td><td>{html.escape(e["text"])}</td></tr>')
+    body = "".join(rows) or '<tr><td colspan="4">لسه مفيش أحداث في الذاكرة</td></tr>'
+    return f"""<div class="card">
+<h2>آخر الأحداث</h2>
+<p class="sub">آخر 500 حدث في ذاكرة الخدمة، الأحدث فوق. بيتفضّى لما الخدمة تعيد التشغيل.</p>
+<div class="tabs">{tabs}</div>
+<table class="log"><tr><th>الوقت (القاهرة)</th><th>النوع</th><th>المستخدم</th><th>التفاصيل</th></tr>{body}</table>
+</div>"""
+
+
+def _dash_page(store, log_kind=""):
     st = store.state
     channels = st.get("channels") or []
     rows = []
@@ -110,7 +145,7 @@ def _dash_page(store):
     users = sorted((st.get("users") or {}).items(), key=lambda kv: -(kv[1].get("n") or 0))
     urows = "".join(
         f"<tr><td>{html.escape(str(v.get('name') or k))}</td><td>{html.escape(k)}</td>"
-        f"<td>{int(v.get('n') or 0)}</td><td>{html.escape(str(v.get('last') or ''))}</td></tr>"
+        f"<td>{int(v.get('n') or 0)}</td><td>{html.escape(events.fmt_stamp(v.get('last')))}</td></tr>"
         for k, v in users[:200]) or '<tr><td colspan="4">لسه محدش استخدم البوت</td></tr>'
     totals = st.get("totals") or {}
     broken = st.get("broken") or {}
@@ -144,6 +179,7 @@ def _dash_page(store):
 <h2>مين استخدم البوت</h2>
 <table><tr><th>الاسم</th><th>ID</th><th>عدد الفيديوهات</th><th>آخر استخدام</th></tr>{urows}</table>
 </div>
+{_log_card(log_kind)}
 <form method="post" action="/admin/logout"><button type="submit">خروج</button></form>"""
     return _page("لوحة التحكم", body)
 
@@ -284,7 +320,10 @@ class Handler(BaseHTTPRequestHandler):
 
         if path in ("/", "/admin"):
             if self._authed():
-                return self._send(200, _dash_page(store))
+                log_kind = (qs.get("log") or [""])[0]
+                if log_kind not in events.KINDS:
+                    log_kind = ""
+                return self._send(200, _dash_page(store, log_kind))
             if not store.has_credentials():
                 return self._send(200, _page("لوحة التحكم",
                                              '<div class="card"><p class="sub">لسه الدخول مش متظبط.</p></div>'))

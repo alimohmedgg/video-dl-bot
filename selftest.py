@@ -207,5 +207,21 @@ check("webhook accepts a signed update", st == 200 and got and got[-1]["update_i
       f"{st} {got[-1:]}")
 check("webhook secret is stable", s2.webhook_secret() == sec)
 
+from vidbot import events as events_mod
+events_mod.add("message", "لينك: https://example.test/v/1", 7, "tester")
+events_mod.add("video", "الفيديو اتبعت (2.1 MB)", 7, "tester")
+sid2 = s2.new_session()
+st, body, _ = req("/admin", cookie=f"dash={sid2}")
+check("dashboard shows the event log", "آخر الأحداث" in body and "https://example.test/v/1" in body, str(st))
+check("dashboard never shows the webhook secret", sec not in body)
+st, body, _ = req("/admin?log=video", cookie=f"dash={sid2}")
+check("log filter keeps one kind",
+      "الفيديو اتبعت (2.1 MB)" in body and "https://example.test/v/1" not in body)
+st, body, _ = req("/admin?log=gate", cookie=f"dash={sid2}")
+check("gate filter shows gate lines",
+      "مرفوض — لازم يشترك" in body and "https://example.test/v/1" not in body)
+order = events_mod.recent()
+check("events are newest first", order[0]["text"].startswith("الفيديو اتبعت"), str(order[0])[:80])
+
 print(f"\n{ok} passed, {bad} failed")
 sys.exit(1 if bad else 0)
