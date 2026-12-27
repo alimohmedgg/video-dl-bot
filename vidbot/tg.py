@@ -9,6 +9,7 @@ from . import config
 log = logging.getLogger("tg")
 
 API = f"https://api.telegram.org/bot{config.BOT_TOKEN}"
+LAST_ERROR = ""
 
 
 def set_token(token):
@@ -31,6 +32,7 @@ def call(method, timeout=60, attempts=3, **params):
             time.sleep(1.5 * (i + 1))
             continue
         if not data.get("ok"):
+            globals()["LAST_ERROR"] = data.get("description") or ""
             code = data.get("error_code")
             if code == 429:
                 wait = min(int((data.get("parameters") or {}).get("retry_after") or 3), 30)
@@ -38,6 +40,7 @@ def call(method, timeout=60, attempts=3, **params):
                 continue
             log.warning("tg %s error: %s", method, data.get("description"))
             return None
+        globals()["LAST_ERROR"] = ""
         return data.get("result")
     log.warning("tg %s gave up after %s attempts: %s", method, attempts, last)
     return None

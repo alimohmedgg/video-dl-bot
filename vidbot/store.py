@@ -24,6 +24,7 @@ def _default_state():
         "dash_session": {},
         "diag_token": "",
         "auth": {},
+        "alerts": {},
     }
 
 
@@ -169,6 +170,19 @@ class Store:
             self.state["gate_text"] = gate_text
             self._dirty = True
             self._flush()
+
+    def should_alert(self, key, seconds=3600):
+        """True at most once per window per key, for owner-facing warnings."""
+        with self._lock:
+            alerts = self.state.setdefault("alerts", {})
+            now = time.time()
+            last = alerts.get(key) or 0
+            if now - last < seconds:
+                return False
+            alerts[key] = now
+            self._dirty = True
+        self.save()
+        return True
 
     def mark_broken(self, chat, reason):
         with self._lock:

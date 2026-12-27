@@ -179,8 +179,17 @@ def handle_message(msg, store):
         channels = store.channels()
         if channels:
             allowed, blocked, broken = gate.check(user.get("id"), channels)
-            for chat_name, _reason in broken:
-                store.mark_broken(chat_name, "check_failed: البوت مش أدمن أو القناة غلط")
+            for chat_name, reason in broken:
+                store.mark_broken(chat_name, reason)
+                if store.should_alert("broken:" + str(chat_name), 3600):
+                    owner = store.owner_id()
+                    if owner:
+                        tg.send_message(
+                            owner,
+                            f"تنبيه: مش قادر أتأكد من الاشتراك في {chat_name}.\n"
+                            f"رسالة تليجرام: {reason}\n"
+                            "غالبًا البوت مش أدمن في القناة. لحد ما تتظبط، البوابة بتسمح بالمرور.",
+                        )
             if not allowed:
                 store.note_gated()
                 kb = _gate_keyboard([blocked] if blocked else channels)

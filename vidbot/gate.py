@@ -18,7 +18,7 @@ def _one(chat, user_id):
         return hit[1], None
     res = tg.get_chat_member(chat, user_id)
     if res is None:
-        return None, "check_failed"
+        return None, (tg.LAST_ERROR or "check_failed")
     status = res.get("status")
     ok = status in PASS or (status == "restricted" and res.get("is_member"))
     _cache[key] = (now, ok)
