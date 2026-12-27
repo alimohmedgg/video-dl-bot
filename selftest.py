@@ -1,4 +1,4 @@
-import json, os, sys, threading, time, urllib.request, urllib.parse
+import json, os, sys, threading, time, urllib.request, urllib.parse, urllib.error
 
 os.environ.setdefault("BOT_TOKEN", "123:abc")
 os.environ.setdefault("STATE_FILE", "/tmp/vidbot-test/state.json")
@@ -49,8 +49,6 @@ check("state persists", s2.state["totals"]["videos"] == 2 and s2.state["owner_id
       json.dumps(s2.state.get("totals")))
 check("per-user count", s2.state["users"]["222"]["n"] == 2)
 check("config persists", s2.channels()[0]["chat"] == "@testchan")
-tok = s2.new_dash_token()
-check("dash token valid", s2.check_dash_token(tok) and not s2.check_dash_token("nope"))
 
 calls = []
 def fake_member(chat_id, user_id):
@@ -75,25 +73,73 @@ check("membership cached", len(calls) - n == 1, f"{len(calls)-n}")
 config.PORT = 8099
 threading.Thread(target=web.serve, args=(s2, lambda: {"poll_age": 1, "jobs": 0}), daemon=True).start()
 time.sleep(1.2)
-def get(path):
-    return urllib.request.urlopen(f"http://127.0.0.1:8099{path}", timeout=5).read().decode()
-health = json.loads(get("/healthz"))
-check("healthz", health.get("ok") is True and health.get("poll_age") == 1, str(health))
-login = get("/admin")
-check("login page without token", "لوحة تحكم" in login and 'name="chat0"' not in login)
-dash = get(f"/admin?t={tok}")
-check("dashboard with token", 'name="chat0"' in dash and "@testchan" in dash and "someone" in dash)
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *a, **k):
+        return None
+opener = urllib.request.build_opener(NoRedirect)
+
+def get(path, cookie=None, follow=True):
+    req = urllib.request.Request(f"http://127.0.0.1:8099{path}")
+    if cookie:
+        req.add_header("Cookie", cookie)
+    try:
+        r = (urllib.request.urlopen if follow else opener.open)(req, timeout=5)
+        return r.status, r.read().decode(), r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(), e.headers
+
+st, body, _ = get("/healthz")
+check("healthz", json.loads(body).get("ok") is True)
+
+st, body, _ = get("/admin")
+check("admin without session shows nothing", st == 200 and 'name="chat0"' not in body and "@testchan" not in body)
+
+tok = s2.new_login_token()
+st, body, hdrs = get(f"/admin?t={tok}", follow=False)
+setc = hdrs.get("Set-Cookie") or ""
+sid = setc.split("dash=")[1].split(";")[0] if "dash=" in setc else ""
+check("login token redirects and sets session", st == 303 and sid, f"{st} {setc[:40]}")
+check("cookie is HttpOnly+Secure", "HttpOnly" in setc and "Secure" in setc, setc)
+
+st, body, _ = get(f"/admin?t={tok}", follow=False)
+check("login token is single use", st == 403 and 'name="chat0"' not in body, str(st))
+
+st, body, _ = get("/admin", cookie=f"dash={sid}")
+check("session opens dashboard", st == 200 and 'name="chat0"' in body and "@testchan" in body)
+
+st, body, _ = get("/admin", cookie="dash=guessed-value")
+check("guessed cookie rejected", 'name="chat0"' not in body)
+
+body0 = urllib.parse.urlencode({"chat0": "@hack"}).encode()
+req0 = urllib.request.Request("http://127.0.0.1:8099/admin/save", data=body0, method="POST")
+try:
+    r0 = urllib.request.urlopen(req0, timeout=5); st0 = r0.status
+except urllib.error.HTTPError as e:
+    st0 = e.code
+check("POST save without session refused", st0 == 403, str(st0))
+
+tok2 = s2.new_login_token()
+st, body, hdrs = get(f"/admin?t={tok2}", follow=False)
+setc2 = hdrs.get("Set-Cookie") or ""
+sid2 = setc2.split("dash=")[1].split(";")[0] if "dash=" in setc2 else ""
+st, body, _ = get("/admin", cookie=f"dash={sid}")
+check("new login kills the old session", 'name="chat0"' not in body, str(st))
+
 body = urllib.parse.urlencode({"chat0": "@newchan", "url0": "", "chat1": "-1001234567890",
                                "url1": "https://t.me/+abc", "gate_text": "جديد"}).encode()
 req = urllib.request.Request("http://127.0.0.1:8099/admin/save", data=body, method="POST")
-req.add_header("Cookie", f"dash={tok}")
+req.add_header("Cookie", f"dash={sid2}")
 r = urllib.request.urlopen(req, timeout=5)
-check("save accepted", r.status == 200)
+check("save accepted with session", r.status == 200)
 saved = s2.channels()
 check("channels saved", saved[0]["chat"] == "@newchan" and saved[0]["url"] == "https://t.me/newchan"
       and saved[1]["chat"] == "-1001234567890" and saved[1]["url"] == "https://t.me/+abc",
       json.dumps(saved, ensure_ascii=False))
 check("gate text saved", s2.gate_text() == "جديد")
+
+s2.state["diag_token"] = "diagtok123"
+check("diag token accepted", s2.check_diag("diagtok123") and not s2.check_diag("nope"))
 check("human size", dl.human(45 * 1024 * 1024) == "45.0 MB", dl.human(45*1024*1024))
 
 print(f"\n{ok} passed, {bad} failed")

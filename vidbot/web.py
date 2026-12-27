@@ -55,7 +55,7 @@ code{{background:#0f1216;border:1px solid #2b3542;border-radius:6px;padding:1px 
 def _login_page(msg=""):
     body = f"""<h1>لوحة تحكم بوت التحميل</h1>
 <div class="card"><p class="sub">{html.escape(msg) or "الدخول بلينك من البوت نفسه."}</p>
-<p>افتح البوت في تليجرام وابعت <code>/dashboard</code> وهو هيبعتلك لينك الدخول.</p></div>"""
+<p>الدخول من البوت نفسه بس.</p></div>"""
     return _page("لوحة التحكم", body)
 
 
@@ -132,11 +132,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _authed(self):
         store = STATE["store"]
-        if store.check_dash_token(_cookie_token(self)):
-            return True
-        qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
-        tok = (qs.get("t") or [None])[0]
-        return bool(tok and store.check_dash_token(tok))
+        return store.check_session(_cookie_token(self))
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
@@ -147,9 +143,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/diag":
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             tok = (qs.get("t") or [""])[0]
-            ok = bool(tok) and (STATE["store"].check_dash_token(tok)
-                               or (config.DIAG_TOKEN and tok == config.DIAG_TOKEN))
-            if not ok:
+            if not STATE["store"].check_diag(tok):
                 return self._send(403, "no", "text/plain; charset=utf-8")
             url = (qs.get("url") or [""])[0]
             if not url:
@@ -175,9 +169,14 @@ class Handler(BaseHTTPRequestHandler):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             tok = (qs.get("t") or [None])[0]
             store = STATE["store"]
-            if tok and store.check_dash_token(tok):
-                return self._send(200, _dash_page(store),
-                                  headers=[("Set-Cookie", f"dash={tok}; Path=/; Max-Age=1209600; HttpOnly; SameSite=Lax")])
+            if tok:
+                sid = store.consume_login_token(tok)
+                if not sid:
+                    return self._send(403, _login_page("اللينك ده استُخدم قبل كده أو انتهت صلاحيته."))
+                return self._send(303, "", headers=[
+                    ("Location", "/admin"),
+                    ("Set-Cookie", f"dash={sid}; Path=/; Max-Age=604800; HttpOnly; Secure; SameSite=Lax"),
+                ])
             if self._authed():
                 return self._send(200, _dash_page(store))
             return self._send(200, _login_page())

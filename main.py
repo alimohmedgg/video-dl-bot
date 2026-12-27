@@ -172,8 +172,10 @@ def handle_message(msg, store):
         if not config.PUBLIC_URL:
             tg.send_message(chat_id, "اللينك العام مش متظبط (PUBLIC_URL).", reply_to=msg.get("message_id"))
             return
-        tok = store.new_dash_token()
-        tg.send_message(chat_id, f"{config.PUBLIC_URL}/admin?t={tok}\n\nاللينك شغال 14 يوم.",
+        tok = store.new_login_token()
+        tg.send_message(chat_id, f"{config.PUBLIC_URL}/admin?t={tok}\n\n"
+                                 "اللينك ده لمرة واحدة وبيخلص في 10 دقايق، "
+                                 "والدخول بعده بيفضل شغال على نفس المتصفح أسبوع.",
                         reply_to=msg.get("message_id"))
         return
 

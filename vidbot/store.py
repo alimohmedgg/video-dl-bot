@@ -22,6 +22,8 @@ def _default_state():
         "totals": {"videos": 0, "gated": 0, "failed": 0},
         "broken": {},
         "dash_tokens": {},
+        "dash_session": {},
+        "diag_token": "",
     }
 
 
@@ -197,9 +199,10 @@ class Store:
             self._dirty = True
         self.save()
 
-    # ---------- dashboard tokens ----------
+    # ---------- dashboard access ----------
+    # One-time login token -> one live session. A new login kills the old session.
 
-    def new_dash_token(self, ttl_days=14):
+    def new_login_token(self, ttl_seconds=600):
         import secrets
         tok = secrets.token_urlsafe(24)
         with self._lock:
@@ -207,18 +210,46 @@ class Store:
             now = time.time()
             for k in [k for k, v in toks.items() if v < now]:
                 toks.pop(k, None)
-            toks[tok] = now + ttl_days * 86400
+            toks[tok] = now + ttl_seconds
             self._dirty = True
         self.save(force=True)
         return tok
 
-    def check_dash_token(self, tok):
+    def consume_login_token(self, tok):
+        if not tok:
+            return None
+        import secrets
+        with self._lock:
+            toks = self.state.setdefault("dash_tokens", {})
+            exp = toks.pop(tok, None)
+            if not exp or exp < time.time():
+                self._dirty = True
+                return None
+            sid = secrets.token_urlsafe(24)
+            self.state["dash_session"] = {"id": sid, "exp": time.time() + 7 * 86400}
+            self._dirty = True
+        self.save(force=True)
+        return sid
+
+    def check_session(self, sid):
+        if not sid:
+            return False
+        with self._lock:
+            s = self.state.get("dash_session") or {}
+            return bool(s.get("id") == sid and (s.get("exp") or 0) > time.time())
+
+    def end_session(self):
+        with self._lock:
+            self.state["dash_session"] = {}
+            self._dirty = True
+        self.save(force=True)
+
+    def check_diag(self, tok):
         if not tok:
             return False
         with self._lock:
-            toks = self.state.get("dash_tokens") or {}
-            exp = toks.get(tok)
-            return bool(exp and exp > time.time())
+            stored = self.state.get("diag_token") or ""
+        return bool(stored and tok == stored) or bool(config.DIAG_TOKEN and tok == config.DIAG_TOKEN)
 
 
 def _now():
