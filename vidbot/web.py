@@ -205,6 +205,28 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/diag":
             if not store.check_diag((qs.get("t") or [""])[0]):
                 return self._send(404, "not found", "text/plain; charset=utf-8")
+            member_chat = (qs.get("member") or [""])[0]
+            if member_chat:
+                uid = (qs.get("uid") or [""])[0]
+                try:
+                    uid_int = int(uid)
+                except ValueError:
+                    return self._send(400, "uid required", "text/plain; charset=utf-8")
+                import requests as _rq
+                try:
+                    resp = _rq.post(
+                        f"https://api.telegram.org/bot{config.BOT_TOKEN}/getChatMember",
+                        json={"chat_id": member_chat, "user_id": uid_int},
+                        timeout=30,
+                    ).json()
+                except Exception as exc:
+                    resp = {"ok": False, "description": str(exc)[:200]}
+                return self._send(200, json.dumps({
+                    "chat": member_chat, "uid": uid_int,
+                    "ok": resp.get("ok"),
+                    "status": (resp.get("result") or {}).get("status"),
+                    "error": resp.get("description"),
+                }), "application/json")
             url = (qs.get("url") or [""])[0]
             if not url:
                 return self._send(400, "url required", "text/plain; charset=utf-8")
