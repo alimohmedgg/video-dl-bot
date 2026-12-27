@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: video-dl-bot
+    runtime: docker
+    plan: free
+    autoDeploy: true
+    envVars:
+      - key: BOT_TOKEN
+        sync: false
+      - key: GH_TOKEN
+        sync: false
+      - key: GH_GIST_ID
+        sync: false
+      - key: MAX_UPLOAD_MB
+        value: "45"
+      - key: MAX_DURATION_MIN
+        value: "45"

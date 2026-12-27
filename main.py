@@ -1,0 +1,273 @@
+import logging
+import os
+import re
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import requests
+
+from vidbot import config, dl, gate, store as store_mod, tg, web
+
+logging.basicConfig(level=logging.INFO,
+                    format="%(asctime)s %(levelname)s %(name)s %(message)s")
+log = logging.getLogger("main")
+
+URL_RE = re.compile(r"https?://[^\s<>\"']+")
+BOT_USERNAME = ""
+LAST_POLL = {"ts": time.time()}
+BUSY = set()
+BUSY_LOCK = threading.Lock()
+POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="job")
+
+
+def _health():
+    with BUSY_LOCK:
+        busy = len(BUSY)
+    return {"poll_age": int(time.time() - LAST_POLL["ts"]), "jobs": busy}
+
+
+def _fmt_dur(seconds):
+    seconds = int(seconds or 0)
+    h, rem = divmod(seconds, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
+
+
+def _gate_keyboard(channels):
+    row = []
+    for ch in channels:
+        url = ch.get("url") or ("https://t.me/" + str(ch.get("chat", "")).lstrip("@"))
+        label = ch.get("title") or str(ch.get("chat", "")).lstrip("@")
+        row.append({"text": "اشترك: " + label, "url": url})
+    return [row[i:i + 1] for i in range(len(row))] if row else None
+
+
+def _run_job(chat_id, message_id, url, user, store):
+    key = chat_id
+    with BUSY_LOCK:
+        if key in BUSY:
+            tg.send_message(chat_id, "استنى، لسه بحمّل الفيديو اللي قبله.", reply_to=message_id)
+            return
+        BUSY.add(key)
+    workdir = os.path.join(config.WORKDIR, f"{chat_id}_{message_id}")
+    status = tg.send_message(chat_id, "ثانية، بشوف اللينك...", reply_to=message_id)
+    status_id = (status or {}).get("message_id")
+    last = [0.0]
+
+    def edit(text):
+        if status_id:
+            tg.edit_message(chat_id, status_id, text)
+
+    def on_progress(d):
+        if d.get("status") != "downloading":
+            return
+        now = time.time()
+        if now - last[0] < 6:
+            return
+        last[0] = now
+        total = d.get("total_bytes") or d.get("total_bytes_estimate") or 0
+        done = d.get("downloaded_bytes") or 0
+        speed = d.get("speed") or 0
+        if total:
+            edit(f"بنزّل... {int(done * 100 / total)}%  ({dl.human(speed)}/ث)")
+        else:
+            edit(f"بنزّل... {dl.human(done)}")
+
+    try:
+        info = dl.probe(url)
+        duration = float(info.get("duration") or 0)
+        if duration and duration > config.MAX_DURATION_MIN * 60:
+            edit(f"الفيديو طوله {_fmt_dur(duration)} وده أكبر من الحد ({config.MAX_DURATION_MIN} دقيقة).")
+            store.note_failed()
+            return
+        selector, est, height = dl.choose(info, int(config.MAX_UPLOAD_BYTES * 0.95))
+        edit(f"بنزّل بجودة {height}p...")
+        path, _ = dl.download(url, selector, workdir, on_progress=on_progress)
+        size = os.path.getsize(path)
+        if size > config.MAX_UPLOAD_BYTES:
+            dl.cleanup(workdir)
+            selector, est, height = dl.choose(info, int(config.MAX_UPLOAD_BYTES * 0.55))
+            edit(f"الحجم كبير، بنزّل بجودة أقل ({height}p)...")
+            path, _ = dl.download(url, selector, workdir, on_progress=on_progress)
+            size = os.path.getsize(path)
+        if size > config.MAX_UPLOAD_BYTES:
+            edit("مقدرتش أوصل لحجم يتبعت على تليجرام (الحد 45 ميجا). جرّب فيديو أقصر.")
+            store.note_failed()
+            return
+
+        meta = dl.media_info(path)
+        title = (info.get("title") or "فيديو").strip()
+        site = (info.get("extractor_key") or "").strip()
+        caption = f"{title[:180]}\n{_fmt_dur(meta['duration'] or duration)} · {dl.human(size)}"
+        if site:
+            caption += f" · {site}"
+
+        edit("برفعه على تليجرام...")
+        result, err = tg.send_video(chat_id, path, caption, meta["duration"] or duration,
+                                    meta["width"], meta["height"], reply_to=message_id)
+        if result is None:
+            result, err = tg.send_document(chat_id, path, caption)
+        if result is None:
+            log.warning("upload failed: %s", err)
+            edit("التحميل تم بس الرفع على تليجرام فشل. جرّب تاني.")
+            store.note_failed()
+            return
+        if status_id:
+            tg.call("deleteMessage", chat_id=chat_id, message_id=status_id)
+        store.note_video(user)
+    except dl.JobError as exc:
+        reasons = {
+            "live": "الفيديو ده بث مباشر، مش بينفع أحمّله.",
+            "too_big": "الفيديو كبير أوي على حد تليجرام (45 ميجا). جرّب فيديو أقصر.",
+            "playlist_empty": "اللينك فيه قايمة تشغيل فاضية.",
+            "no_format": "مفيش صيغة مناسبة للفيديو ده.",
+        }
+        edit(reasons.get(str(exc), "مقدرتش أحمّل من اللينك ده."))
+        store.note_failed()
+    except Exception as exc:
+        log.exception("job failed")
+        msg = str(exc).lower()
+        if "sign in to confirm" in msg or "not a bot" in msg:
+            edit("يوتيوب رافض التحميل من السيرفر دلوقتي (بيطلب تسجيل دخول). جرّب نفس الفيديو من موقع تاني.")
+        elif "login" in msg or "cookies" in msg or "private" in msg:
+            edit("الموقع ده طالب تسجيل دخول، فمش هينفع من غير حساب.")
+        elif "unsupported" in msg or "no video" in msg:
+            edit("مفيش فيديو في اللينك ده.")
+        else:
+            edit("حصلت مشكلة وأنا بحمّل. جرّب لينك تاني أو حاول بعد شوية.")
+        store.note_failed()
+    finally:
+        dl.cleanup(workdir)
+        with BUSY_LOCK:
+            BUSY.discard(key)
+
+
+def handle_message(msg, store):
+    chat = msg.get("chat") or {}
+    chat_id = chat.get("id")
+    user = msg.get("from") or {}
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+    if not chat_id or not user or user.get("is_bot"):
+        return
+    store.note_user(user)
+    is_owner = store.claim_owner(user.get("id"))
+    cmd = text.split()[0].split("@")[0].lower() if text.startswith("/") else ""
+
+    if cmd == "/start":
+        extra = "\n\nانت المالك، فمش هيتوقف عليك اشتراك. /dashboard للوحة التحكم." if is_owner else ""
+        tg.send_message(chat_id, config.WELCOME + extra, reply_to=msg.get("message_id"))
+        return
+    if cmd == "/help":
+        tg.send_message(chat_id, config.HELP, reply_to=msg.get("message_id"))
+        return
+    if cmd == "/id":
+        tg.send_message(chat_id, f"ID: {user.get('id')}", reply_to=msg.get("message_id"))
+        return
+    if cmd == "/dashboard":
+        if not is_owner:
+            tg.send_message(chat_id, "اللوحة للمالك بس.", reply_to=msg.get("message_id"))
+            return
+        if not config.PUBLIC_URL:
+            tg.send_message(chat_id, "اللينك العام مش متظبط (PUBLIC_URL).", reply_to=msg.get("message_id"))
+            return
+        tok = store.new_dash_token()
+        tg.send_message(chat_id, f"{config.PUBLIC_URL}/admin?t={tok}\n\nاللينك شغال 14 يوم.",
+                        reply_to=msg.get("message_id"))
+        return
+
+    urls = URL_RE.findall(text)
+    if not urls:
+        tg.send_message(chat_id, "ابعت لينك فيديو وأنا هنزّله. /help للتفاصيل.",
+                        reply_to=msg.get("message_id"))
+        return
+
+    if not is_owner:
+        channels = store.channels()
+        if channels:
+            allowed, blocked, broken = gate.check(user.get("id"), channels)
+            for chat_name, _reason in broken:
+                store.mark_broken(chat_name, "check_failed: البوت مش أدمن أو القناة غلط")
+            if not allowed:
+                store.note_gated()
+                kb = _gate_keyboard([blocked] if blocked else channels)
+                tg.send_message(chat_id, store.gate_text(), keyboard=kb, reply_to=msg.get("message_id"))
+                return
+
+    POOL.submit(_run_job, chat_id, msg.get("message_id"), urls[0], user, store)
+
+
+def poll_loop(store):
+    offset = None
+    backoff = 3
+    while True:
+        try:
+            params = {"timeout": 50, "allowed_updates": ["message"]}
+            if offset is not None:
+                params["offset"] = offset
+            r = requests.get(f"{tg.API}/getUpdates", params=params, timeout=70)
+            LAST_POLL["ts"] = time.time()
+            data = r.json()
+            if not data.get("ok"):
+                log.warning("getUpdates: %s", data.get("description"))
+                if data.get("error_code") == 409:
+                    tg.delete_webhook()
+                time.sleep(5)
+                continue
+            for upd in data.get("result") or []:
+                offset = upd["update_id"] + 1
+                msg = upd.get("message")
+                if msg:
+                    try:
+                        handle_message(msg, store)
+                    except Exception:
+                        log.exception("handle_message")
+            backoff = 3
+        except Exception as exc:
+            log.warning("poll error: %s", exc)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 60)
+
+
+def upgrade_loop():
+    """Refresh yt-dlp in the background; restart once when a new version lands."""
+    import subprocess
+    while True:
+        time.sleep(6 * 3600)
+        try:
+            import yt_dlp
+            before = yt_dlp.version.__version__
+            subprocess.run([sys.executable, "-m", "pip", "install", "--quiet",
+                            "--disable-pip-version-check", "--upgrade", "yt-dlp"],
+                           timeout=600, check=False)
+            out = subprocess.run([sys.executable, "-c", "import yt_dlp;print(yt_dlp.version.__version__)"],
+                                 capture_output=True, text=True, timeout=60)
+            after = (out.stdout or "").strip()
+            if after and after != before:
+                log.info("yt-dlp %s -> %s, restarting", before, after)
+                time.sleep(2)
+                os._exit(3)
+        except Exception:
+            log.exception("upgrade loop")
+
+
+def main():
+    global BOT_USERNAME
+    if not config.BOT_TOKEN:
+        raise SystemExit("BOT_TOKEN is required")
+    os.makedirs(config.WORKDIR, exist_ok=True)
+    store = store_mod.Store()
+    threading.Thread(target=store.flush_loop, daemon=True).start()
+    threading.Thread(target=upgrade_loop, daemon=True).start()
+    threading.Thread(target=web.serve, args=(store, _health), daemon=True).start()
+    tg.delete_webhook()
+    me = tg.get_me() or {}
+    BOT_USERNAME = me.get("username") or ""
+    log.info("bot: @%s", BOT_USERNAME)
+    tg.set_commands()
+    poll_loop(store)
+
+
+if __name__ == "__main__":
+    main()
