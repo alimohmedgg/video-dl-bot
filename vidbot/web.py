@@ -205,6 +205,21 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/diag":
             if not store.check_diag((qs.get("t") or [""])[0]):
                 return self._send(404, "not found", "text/plain; charset=utf-8")
+            gate_uid = (qs.get("gate") or [""])[0]
+            if gate_uid:
+                try:
+                    uid_int = int(gate_uid)
+                except ValueError:
+                    return self._send(400, "gate must be a user id", "text/plain; charset=utf-8")
+                from . import gate as _gate
+                allowed, blocked, broken = _gate.check(uid_int, STATE["store"].channels())
+                return self._send(200, json.dumps({
+                    "uid": uid_int,
+                    "channels": STATE["store"].channels(),
+                    "allowed": allowed,
+                    "blocked_by": (blocked or {}).get("chat"),
+                    "broken": [b[0] for b in broken],
+                }, ensure_ascii=False), "application/json")
             member_chat = (qs.get("member") or [""])[0]
             if member_chat:
                 uid = (qs.get("uid") or [""])[0]
