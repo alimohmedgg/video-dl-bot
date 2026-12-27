@@ -252,18 +252,25 @@ def handle_update(update, store):
 
 
 def webhook_loop(store, public, secret):
-    """Register the webhook and keep it registered. Telegram pushes every update."""
+    """Keep the webhook registered. Telegram pushes every update to it, so a
+    sleeping instance is woken by the message itself."""
     url = f"{public}/tg/{secret}"
     while True:
         try:
-            res = tg.set_webhook(url, secret)
             info = tg.get_webhook_info()
-            log.info("webhook set=%s url=%s pending=%s last_error=%s",
-                     bool(res), info.get("url"), info.get("pending_update_count"),
-                     info.get("last_error_message"))
+            current = info.get("url") or ""
+            if current != url:
+                res = tg.set_webhook(url, secret)
+                info = tg.get_webhook_info()
+                log.info("webhook registered set=%s was=%r now=%s pending=%s last_error=%s",
+                         bool(res), current, info.get("url"),
+                         info.get("pending_update_count"), info.get("last_error_message"))
+            elif (info.get("pending_update_count") or 0) or info.get("last_error_message"):
+                log.warning("webhook pending=%s last_error=%s",
+                            info.get("pending_update_count"), info.get("last_error_message"))
         except Exception:
             log.exception("webhook registration")
-        time.sleep(6 * 3600)
+        time.sleep(300)
 
 
 def poll_loop(store):
@@ -280,7 +287,9 @@ def poll_loop(store):
             if not data.get("ok"):
                 log.warning("getUpdates: %s", data.get("description"))
                 if data.get("error_code") == 409:
-                    tg.delete_webhook()
+                    # Never delete the webhook here: that is what webhook mode
+                    # uses, and a polling instance must not tear it down.
+                    log.warning("getUpdates conflict: another instance or a webhook is active")
                 if data.get("error_code") == 401:
                     fresh = store.reload_token()
                     if fresh and fresh != config.BOT_TOKEN:
