@@ -131,6 +131,33 @@ def req(path, data=None, cookie=None, follow=True, method=None):
 st, body, _ = req("/healthz")
 check("healthz", json.loads(body).get("ok") is True)
 
+st, body, _ = req("/status")
+sd = json.loads(body)
+check("status is ok", st == 200 and sd.get("ok") is True, body[:200])
+check("status has the fields main asked for",
+     {"uptime_s", "build", "ytdlp", "webhook", "last_job"} <= set(sd), body[:200])
+check("status leaks no token and no webhook url",
+     "123:abc" not in body and "/tg/" not in body and "https://" not in body, body[:200])
+check("status is unknown before the first webhook check",
+     sd["webhook"]["registered"] is None and sd["last_job"]["outcome"] in ("unknown", "sent", "error"), body[:200])
+
+from vidbot import status as status_mod
+status_mod.note_webhook({"url": "https://example.test/tg/secretpath", "pending_update_count": 3,
+                         "last_error_message": "Wrong response from the webhook: https://example.test/tg/secretpath 502",
+                         "last_error_date": 1798445880})
+st, body, _ = req("/status")
+sd = json.loads(body)
+check("status reports the webhook state",
+     sd["webhook"]["registered"] is True and sd["webhook"]["pending"] == 3, body[:300])
+check("status scrubs urls out of last_error",
+     "https://" not in json.dumps(sd["webhook"]) and sd["webhook"]["last_error"], body[:300])
+check("status dates are iso",
+     sd["webhook"]["last_error_at"].endswith("Z") and sd["webhook"]["checked_at"].endswith("Z"), body[:300])
+check("status survives an empty webhook result", status_mod.snapshot().get("ok") is True)
+status_mod.note_webhook({})
+check("status says not registered after an empty check",
+     status_mod.snapshot()["webhook"]["registered"] is False)
+
 st, body, _ = req("/admin")
 check("no credentials -> nothing", st == 200 and 'name="chat0"' not in body and 'type="password"' not in body)
 
@@ -234,6 +261,10 @@ check("gate filter shows gate lines",
       "مرفوض — لازم يشترك" in body and "https://example.test/v/1" not in body)
 order = events_mod.recent()
 check("events are newest first", order[0]["text"].startswith("الفيديو اتبعت"), str(order[0])[:80])
+st, body, _ = req("/status")
+sd = json.loads(body)
+check("status shows the last job as sent",
+     sd["last_job"]["outcome"] == "sent" and (sd["last_job"]["at"] or "").endswith("Z"), body[:300])
 
 print(f"\n{ok} passed, {bad} failed")
 sys.exit(1 if bad else 0)

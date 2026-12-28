@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
-from vidbot import config, dl, events, gate, store as store_mod, tg, web
+from vidbot import config, dl, events, gate, status, store as store_mod, tg, web
 
 logging.basicConfig(level=logging.INFO,
                     format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -290,6 +290,7 @@ def webhook_loop(store, public, secret):
     while True:
         try:
             info = tg.get_webhook_info()
+            status.note_webhook(info)
             current = info.get("url") or ""
             if current != url:
                 res = tg.set_webhook(url, secret)
@@ -381,6 +382,7 @@ def main():
     threading.Thread(target=store.flush_loop, daemon=True).start()
     threading.Thread(target=upgrade_loop, daemon=True).start()
     web.STATE["on_update"] = lambda update: handle_update(update, store)
+    web.STATE["status"] = status.snapshot
     threading.Thread(target=web.serve, args=(store, _health), daemon=True).start()
     me = tg.get_me() or {}
     BOT_USERNAME = me.get("username") or ""
