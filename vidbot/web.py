@@ -240,6 +240,14 @@ class Handler(BaseHTTPRequestHandler):
             payload.update(STATE["health"]() or {})
             return self._send(200, json.dumps(payload), "application/json")
 
+        if path == "/status":
+            try:
+                from .status import snapshot
+                body = snapshot()
+            except Exception:
+                body = {"ok": False, "error": "unknown"}
+            return self._send(200, json.dumps(body, ensure_ascii=False), "application/json")
+
         if path == "/diag":
             if not store.check_diag((qs.get("t") or [""])[0]):
                 return self._send(404, "not found", "text/plain; charset=utf-8")
